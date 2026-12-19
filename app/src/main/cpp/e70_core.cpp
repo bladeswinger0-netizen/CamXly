@@ -48,7 +48,7 @@ struct Img {
 };
 
 // ---------------------------------------------------------------- load
-void loadMosaic(const uint16_t* fr, const Params& p, const float wb[3], std::vector<float>& m) {
+void loadMosaic(const uint16_t* fr, const Params& p, const float wb[3], std::vector<float>& m, float gain = 1.f) {
     m.assign((size_t)p.cw * p.ch, 0.f);
     float inv[4];
     for (int i = 0; i < 4; i++) inv[i] = 1.f / std::max(1, p.white - p.black[i]);
@@ -72,7 +72,7 @@ void loadMosaic(const uint16_t* fr, const Params& p, const float wb[3], std::vec
                               (G(ix, iy1) * (1 - tx) + G(ix1, iy1) * tx) * ty;
                     v *= g;
                 }
-                v *= wb[cc[pos]];
+                v *= wb[cc[pos]] * gain;
                 m[(size_t)y * p.cw + x] = clampf(v, 0.f, 8.f);
             }
         }
@@ -374,6 +374,64 @@ inline float shoulder(float x) {
     return x < k ? x : k + s * (1.f - std::exp(-(x - k) / s));
 }
 
+
+// ---------------------------------------------------------------- 3D LUT looks (restrained, optional)
+inline float smooth01(float x) { x = clampf(x, 0.f, 1.f); return x * x * (3.f - 2.f * x); }
+
+// Colour look in encoded (gamma) space; Natural never reaches here.
+void lookApply(int look, float& r, float& g, float& b) {
+    float y = 0.299f * r + 0.587f * g + 0.114f * b;
+    auto curve = [&](float x, float amt) { return x + amt * (smooth01(x) - x); };
+    if (look == 1) {            // Rich: gentle S-curve and a little more colour
+        r = curve(r, 0.18f); g = curve(g, 0.18f); b = curve(b, 0.18f);
+        float y2 = 0.299f * r + 0.587f * g + 0.114f * b;
+        const float sat = 1.10f;
+        r = y2 + (r - y2) * sat; g = y2 + (g - y2) * sat; b = y2 + (b - y2) * sat;
+    } else if (look == 2) {     // Film: soft blacks, soft highlights, teal shadows and warm highlights
+        r = curve(r, 0.10f); g = curve(g, 0.10f); b = curve(b, 0.10f);
+        float sh = 1.f - smooth01(y * 1.8f), hi = smooth01((y - 0.5f) * 2.f);
+        r += -0.010f * sh + 0.012f * hi;
+        g += 0.002f * sh;
+        b += 0.012f * sh - 0.012f * hi;
+        const float lo = 0.014f, top = 0.988f;
+        r = lo + r * (top - lo); g = lo + g * (top - lo); b = lo + b * (top - lo);
+        float y2 = 0.299f * r + 0.587f * g + 0.114f * b;
+        const float sat = 0.95f;
+        r = y2 + (r - y2) * sat; g = y2 + (g - y2) * sat; b = y2 + (b - y2) * sat;
+    }
+    r = clampf(r, 0.f, 1.f); g = clampf(g, 0.f, 1.f); b = clampf(b, 0.f, 1.f);
+}
+
+constexpr int LUTN = 17;
+struct Lut {
+    std::vector<float> d;  // [b][g][r][3]
+    void build(int look) {
+        d.resize((size_t)LUTN * LUTN * LUTN * 3);
+        for (int bi = 0; bi < LUTN; bi++)
+            for (int gi = 0; gi < LUTN; gi++)
+                for (int ri = 0; ri < LUTN; ri++) {
+                    float r = ri / (float)(LUTN - 1), g = gi / (float)(LUTN - 1), b = bi / (float)(LUTN - 1);
+                    lookApply(look, r, g, b);
+                    size_t k = (((size_t)bi * LUTN + gi) * LUTN + ri) * 3;
+                    d[k] = r; d[k + 1] = g; d[k + 2] = b;
+                }
+    }
+    void apply(float& r, float& g, float& b) const {   // trilinear interpolation
+        float fr = clampf(r, 0.f, 1.f) * (LUTN - 1), fg = clampf(g, 0.f, 1.f) * (LUTN - 1), fb = clampf(b, 0.f, 1.f) * (LUTN - 1);
+        int r0 = std::min((int)fr, LUTN - 2), g0 = std::min((int)fg, LUTN - 2), b0 = std::min((int)fb, LUTN - 2);
+        float tr = fr - r0, tg = fg - g0, tb = fb - b0;
+        float o[3] = {0.f, 0.f, 0.f};
+        for (int db = 0; db < 2; db++)
+            for (int dg = 0; dg < 2; dg++)
+                for (int dr = 0; dr < 2; dr++) {
+                    float w = (dr ? tr : 1 - tr) * (dg ? tg : 1 - tg) * (db ? tb : 1 - tb);
+                    size_t k = (((size_t)(b0 + db) * LUTN + (g0 + dg)) * LUTN + (r0 + dr)) * 3;
+                    o[0] += w * d[k]; o[1] += w * d[k + 1]; o[2] += w * d[k + 2];
+                }
+        r = o[0]; g = o[1]; b = o[2];
+    }
+};
+
 }  // namespace
 
 int process(const uint16_t* const* frames, int n, const Params& p, uint8_t* out, int* refIndexOut) {
@@ -392,7 +450,7 @@ int process(const uint16_t* const* frames, int n, const Params& p, uint8_t* out,
     {
         std::vector<float> mosaic;
         for (int i = 0; i < n; i++) {
-            loadMosaic(frames[i], p, wb, mosaic);
+            loadMosaic(frames[i], p, wb, mosaic, p.frameGain ? p.frameGain[i] : 1.f);
             pyr[i] = buildPyr(mosaic, p.cw, p.ch);
             const Plane& L = pyr[i].l[0];
             double s = 0.0;
@@ -405,20 +463,27 @@ int process(const uint16_t* const* frames, int n, const Params& p, uint8_t* out,
             sharp[i] = s;
         }
     }
-    int refIdx = 0;
-    for (int i = 1; i < n; i++) if (sharp[i] > sharp[refIdx]) refIdx = i;
+    // HDR: frames with gain > 1.5 are short exposures (highlight protection); they never act as reference
+    auto isShort = [&](int i) { return p.frameGain && p.frameGain[i] > 1.5f; };
+    int shortIdx = -1;
+    for (int i = 0; i < n; i++) if (isShort(i)) { shortIdx = i; break; }
+    int nLong = 0;
+    for (int i = 0; i < n; i++) if (!isShort(i)) nLong++;
+    if (nLong < 1) return -5;
+    int refIdx = -1;
+    for (int i = 0; i < n; i++) if (!isShort(i) && (refIdx < 0 || sharp[i] > sharp[refIdx])) refIdx = i;
     if (refIndexOut) *refIndexOut = refIdx;
     std::vector<int> use;
     use.push_back(refIdx);
     for (int i = 0; i < n; i++)
-        if (i != refIdx && sharp[i] >= 0.75 * sharp[refIdx]) use.push_back(i);
+        if (i != refIdx && !isShort(i) && sharp[i] >= 0.75 * sharp[refIdx]) use.push_back(i);
     // if the gate removed too many, take the next sharpest ones
-    if ((int)use.size() < std::min(n, std::max(1, p.minFrames))) {
+    if ((int)use.size() < std::min(nLong, std::max(1, p.minFrames))) {
         std::vector<int> rest;
-        for (int i = 0; i < n; i++) if (std::find(use.begin(), use.end(), i) == use.end()) rest.push_back(i);
+        for (int i = 0; i < n; i++) if (!isShort(i) && std::find(use.begin(), use.end(), i) == use.end()) rest.push_back(i);
         std::sort(rest.begin(), rest.end(), [&](int a, int b) { return sharp[a] > sharp[b]; });
         for (int i : rest) {
-            if ((int)use.size() >= std::min(n, p.minFrames)) break;
+            if ((int)use.size() >= std::min(nLong, p.minFrames)) break;
             use.push_back(i);
         }
     }
@@ -459,6 +524,8 @@ int process(const uint16_t* const* frames, int n, const Params& p, uint8_t* out,
     const Img& cmp = (s == 1) ? refImg : refOut;
 
     // 4. merge the other frames
+    const bool haveNoise = p.noiseS > 0.f || p.noiseO > 0.f;
+    const float wbVar = (wb[0] * wb[0] + 2.f * wb[1] * wb[1] + wb[2] * wb[2]) * 0.25f;
     for (size_t k = 1; k < use.size(); k++) {
         Img frm;
         {
@@ -482,6 +549,7 @@ int process(const uint16_t* const* frames, int n, const Params& p, uint8_t* out,
                     float dd = (d0 * d0 + d1 * d1 + d2 * d2) * (1.f / 3.f);
                     float lr = 0.3f * r0 + 0.6f * r1 + 0.1f * r2;
                     float sig2 = 0.006f * 0.006f + 0.004f * std::max(0.f, lr);
+                    if (haveNoise) sig2 = std::max(2.f * (p.noiseS * std::max(0.f, lr) + p.noiseO) * wbVar, 0.5f * sig2);
                     float w = std::exp(-dd / (2.f * 4.f * sig2));  // tolerate about 2 sigma
                     acc.c(0)[i] += w * v[0];
                     acc.c(1)[i] += w * v[1];
@@ -502,10 +570,42 @@ int process(const uint16_t* const* frames, int n, const Params& p, uint8_t* out,
     });
     wsum.clear(); wsum.shrink_to_fit();
 
+    // 4b. HDR highlight recovery: where the long-exposure merge is (nearly) clipped, take the aligned short frame
+    int hdrUsed = 0;
+    if (shortIdx >= 0) {
+        Flow sfl = alignFrame(pyr[refIdx], pyr[shortIdx]);
+        Img sfr;
+        {
+            std::vector<float> mosaic;
+            loadMosaic(frames[shortIdx], p, wb, mosaic, p.frameGain[shortIdx]);
+            demosaic(mosaic, p.cw, p.ch, p.cfa, sfr);
+        }
+        parallel_for(OH, [&](int a, int b) {
+            for (int Y = a; Y < b; Y++)
+                for (int X = 0; X < OW; X++) {
+                    size_t i = (size_t)Y * OW + X;
+                    float m = std::max(acc.c(0)[i] / wb[0], std::max(acc.c(1)[i] / wb[1], acc.c(2)[i] / wb[2]));
+                    float t = clampf((m - 0.80f) / 0.18f, 0.f, 1.f);
+                    float hl = t * t * (3.f - 2.f * t);
+                    if (hl <= 0.f) continue;
+                    float xr = (X + 0.5f) / s - 0.5f, yr = (Y + 0.5f) / s - 0.5f;
+                    float dx, dy, v[3];
+                    flowAt(sfl, xr, yr, dx, dy);
+                    if (s == 1) bilin(sfr, xr + dx, yr + dy, v); else bicubic(sfr, xr + dx, yr + dy, v);
+                    for (int c = 0; c < 3; c++) acc.c(c)[i] += (v[c] - acc.c(c)[i]) * hl;
+                }
+        });
+        hdrUsed = 1;
+    }
+
     // 5. colour: camera (white balanced) -> XYZ D50 -> linear sRGB
-    static const float XYZ2SRGB[9] = {3.1338561f, -1.6168667f, -0.4906146f,
-                                      -0.9787684f, 1.9161415f, 0.0334540f,
-                                      0.0719453f, -0.2289914f, 1.4052427f};
+    static const float XYZ2SRGB_D50[9] = {3.1341359f, -1.6173860f, -0.4906622f,
+                                          -0.9787955f, 1.9162544f, 0.0334429f,
+                                          0.0719554f, -0.2289768f, 1.4053860f};
+    static const float XYZ2P3_D50[9] = {2.4039341f, -0.9900304f, -0.3976136f,
+                                        -0.8422700f, 1.7989580f, 0.0160456f,
+                                        0.0481938f, -0.0973852f, 1.2736714f};
+    const float* XYZ2SRGB = p.gamut == 1 ? XYZ2P3_D50 : XYZ2SRGB_D50;
     float M[9];
     if (p.hasFm) {
         for (int r = 0; r < 3; r++)
@@ -574,13 +674,31 @@ int process(const uint16_t* const* frames, int n, const Params& p, uint8_t* out,
                     float nb = pivot + (base - pivot) * 0.68f;
                     float L2 = std::exp2(nb + detail * 1.12f);
                     float Lf = shoulder(L2);
+                    float hdrL = L[i];
                     float ratio = clampf(Lf / std::max(1e-4f, L[i]), 0.f, 6.f);
                     float r = R[i] * ratio, g = G[i] * ratio, bb = B[i] * ratio;
                     const float sat = 1.08f;
                     r = Lf + (r - Lf) * sat; g = Lf + (g - Lf) * sat; bb = Lf + (bb - Lf) * sat;
                     R[i] = std::max(0.f, r); G[i] = std::max(0.f, g); B[i] = std::max(0.f, bb);
+                    L[i] = hdrL / std::max(1e-4f, Lf);   // HDR/SDR luminance ratio, used for the gain map
                 }
         });
+        if (p.gainOut) {
+            // 1/4-resolution Ultra HDR gain map: log2 boost clamped to 0..2 stops, stored as 0..255
+            const int gw = OW / 4, gh = OH / 4;
+            parallel_for(gh, [&](int a, int b) {
+                for (int y = a; y < b; y++)
+                    for (int x = 0; x < gw; x++) {
+                        float acc3 = 0.f;
+                        for (int dy = 0; dy < 4; dy++)
+                            for (int dx = 0; dx < 4; dx++)
+                                acc3 += clampf(std::log2(std::max(1e-3f, L[(size_t)(y * 4 + dy) * OW + x * 4 + dx])) - 0.35f, 0.f, 2.f);
+                        uint8_t v = (uint8_t)(clampf(acc3 / 16.f / 2.f, 0.f, 1.f) * 255.f + 0.5f);
+                        uint8_t* o = p.gainOut + ((size_t)y * gw + x) * 4;
+                        o[0] = o[1] = o[2] = v; o[3] = 255;
+                    }
+            });
+        }
     }
     L.clear(); L.shrink_to_fit();
 
@@ -594,6 +712,90 @@ int process(const uint16_t* const* frames, int n, const Params& p, uint8_t* out,
                 Y[i] = 0.299f * R[i] + 0.587f * G[i] + 0.114f * B[i];
             }
     });
+    // Noise level of the merged result in the encoded domain (per pixel, from the sensor model).
+    const float neff = std::sqrt((float)std::max<size_t>(1, use.size()));
+    const bool nm = haveNoise;
+    auto sigmaEnc = [&](float y) {
+        // y is encoded luma; go to linear, apply the noise model, come back: noise std in encoded units
+        float lin = std::pow(clampf(y, 0.002f, 1.f), 2.2f);
+        float var = nm ? (p.noiseS * lin + p.noiseO) * wbVar : (0.00004f + 0.0015f * lin);
+        float sl = std::sqrt(std::max(var, 1e-9f)) / neff * 1.35f;  // after merge, with some tone-map lift
+        return std::pow(lin + sl, 1.f / 2.2f) - std::pow(lin, 1.f / 2.2f);
+    };
+    const float dn = std::max(0.f, p.denoise);
+
+    // 6a. chroma denoise at 1/4 resolution with a joint (luma + chroma) bilateral filter, so colour
+    // never bleeds across edges; each full-res pixel then blends toward it only where it is noise-like.
+    if (dn > 0.f) {
+        const int f = 4;
+        int lw = std::max(2, OW / f), lh = std::max(2, OH / f);
+        std::vector<float> ly((size_t)lw * lh), cb((size_t)lw * lh), cr((size_t)lw * lh);
+        parallel_for(lh, [&](int a, int b) {
+            for (int y = a; y < b; y++)
+                for (int x = 0; x < lw; x++) {
+                    float sy = 0.f, sb = 0.f, sr = 0.f; int c2 = 0;
+                    for (int dy = 0; dy < f; dy++)
+                        for (int dx = 0; dx < f; dx++) {
+                            int yy = std::min(OH - 1, y * f + dy), xx = std::min(OW - 1, x * f + dx);
+                            size_t i = (size_t)yy * OW + xx;
+                            sy += Y[i]; sb += B[i] - Y[i]; sr += R[i] - Y[i]; c2++;
+                        }
+                    size_t k = (size_t)y * lw + x;
+                    ly[k] = sy / c2; cb[k] = sb / c2; cr[k] = sr / c2;
+                }
+        });
+        std::vector<float> fb(cb), fr(cr);
+        parallel_for(lh, [&](int a, int b) {
+            for (int y = a; y < b; y++)
+                for (int x = 0; x < lw; x++) {
+                    size_t k = (size_t)y * lw + x;
+                    float sg = sigmaEnc(ly[k]);
+                    float tc = std::max(0.010f, 2.5f * sg * dn), tcc = 1.f / (2.f * tc * tc);
+                    float ty = std::max(0.02f, 5.f * sg * dn), tyy = 1.f / (2.f * ty * ty);
+                    float ab = 0.f, ar = 0.f, aw = 0.f;
+                    for (int dy = -3; dy <= 3; dy++)
+                        for (int dx = -3; dx <= 3; dx++) {
+                            int yy = clampi(y + dy, 0, lh - 1), xx = clampi(x + dx, 0, lw - 1);
+                            size_t j = (size_t)yy * lw + xx;
+                            float db = cb[j] - cb[k], dr = cr[j] - cr[k], dl = ly[j] - ly[k];
+                            float w = std::exp(-(db * db + dr * dr) * tcc - dl * dl * tyy);
+                            ab += w * cb[j]; ar += w * cr[j]; aw += w;
+                        }
+                    fb[k] = ab / aw; fr[k] = ar / aw;
+                }
+        });
+        parallel_for(OH, [&](int a, int b) {
+            for (int y = a; y < b; y++) {
+                float gy = clampf((y + 0.5f) / f - 0.5f, 0.f, (float)(lh - 1));
+                int y0 = (int)gy, y1 = std::min(y0 + 1, lh - 1); float ty = gy - y0;
+                for (int x = 0; x < OW; x++) {
+                    size_t i = (size_t)y * OW + x;
+                    float gx = clampf((x + 0.5f) / f - 0.5f, 0.f, (float)(lw - 1));
+                    int x0 = (int)gx, x1 = std::min(x0 + 1, lw - 1); float tx = gx - x0;
+                    auto S = [&](const std::vector<float>& v) {
+                        return (v[(size_t)y0 * lw + x0] * (1 - tx) + v[(size_t)y0 * lw + x1] * tx) * (1 - ty) +
+                               (v[(size_t)y1 * lw + x0] * (1 - tx) + v[(size_t)y1 * lw + x1] * tx) * ty;
+                    };
+                    float lb = S(fb), lr2 = S(fr);
+                    float cbp = B[i] - Y[i], crp = R[i] - Y[i];
+                    float thr = std::max(0.010f, 3.f * sigmaEnc(Y[i]) * dn);
+                    float diff = std::max(std::fabs(cbp - lb), std::fabs(crp - lr2));
+                    float wgt = 1.f - clampf((diff - thr) / (1.5f * thr), 0.f, 1.f);
+                    wgt *= clampf(0.5f + 0.4f * dn, 0.f, 0.95f);
+                    float nb = cbp + (lb - cbp) * wgt, nr = crp + (lr2 - crp) * wgt;
+                    float yy = Y[i];
+                    B[i] = yy + nb; R[i] = yy + nr;
+                    G[i] = (yy - 0.299f * R[i] - 0.114f * B[i]) / 0.587f;
+                }
+            }
+        });
+    }
+
+    Lut lut;
+    const bool useLut = p.look == 1 || p.look == 2;
+    if (useLut) lut.build(p.look);
+
+    // 6b. luma denoise in flat areas + sharpening of real edges
     std::vector<float> blur(Y);
     int rad = s == 2 ? 2 : 1;
     boxBlur(blur, OW, OH, rad);
@@ -605,16 +807,23 @@ int process(const uint16_t* const* frames, int n, const Params& p, uint8_t* out,
                 size_t i = (size_t)y * OW + x;
                 float d = Y[i] - blur[i];
                 float ad = std::fabs(d);
-                float core = clampf((ad - 0.002f) / 0.012f, 0.f, 1.f);  // coring: leave noise alone
-                float delta = d * amt * core;
+                float sg = sigmaEnc(Y[i]);
+                float lo = std::max(0.0015f, 1.0f * sg * std::max(dn, 0.25f));
+                float hi = lo + std::max(0.010f, 4.0f * sg * std::max(dn, 0.25f));
+                float core = clampf((ad - lo) / (hi - lo), 0.f, 1.f);       // 0 = noise-like, 1 = real detail
+                float flat = (1.f - core);
+                float smooth = dn > 0.f ? -d * flat * clampf(0.7f * dn, 0.f, 0.9f) : 0.f;  // pull noise toward local mean
+                float delta = smooth + d * amt * core;
                 uint8_t* o = out + i * 4;
-                o[0] = (uint8_t)(clampf(R[i] + delta, 0.f, 1.f) * 255.f + 0.5f);
-                o[1] = (uint8_t)(clampf(G[i] + delta, 0.f, 1.f) * 255.f + 0.5f);
-                o[2] = (uint8_t)(clampf(B[i] + delta, 0.f, 1.f) * 255.f + 0.5f);
+                float fr = clampf(R[i] + delta, 0.f, 1.f), fg = clampf(G[i] + delta, 0.f, 1.f), fb = clampf(B[i] + delta, 0.f, 1.f);
+                if (useLut) lut.apply(fr, fg, fb);
+                o[0] = (uint8_t)(fr * 255.f + 0.5f);
+                o[1] = (uint8_t)(fg * 255.f + 0.5f);
+                o[2] = (uint8_t)(fb * 255.f + 0.5f);
                 o[3] = 255;
             }
     });
-    return (int)use.size();
+    return (int)use.size() + hdrUsed;
 }
 
 }  // namespace e70

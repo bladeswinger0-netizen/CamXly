@@ -36,3 +36,29 @@ Open **All lenses** or **Dual shot** from Photo (All lenses is also in Macro).
 - **Reaching a hidden lens**, tried in order: open its ID directly; open it as a physical stream inside its logical camera; zoom a logical camera below 1x. The Lens report shows which route worked or why each failed.
 - **Dual shot**, tried in order: (1) one logical camera with both lenses as physical streams, which is the same instant; (2) two cameras opened together through Android's concurrent-camera list (a few ms apart, up to about 1440p each); (3) one lens after the other. The screen says which method the phone allowed. Both photos are saved to DCIM/CamXly with the lens in the file name.
 - **RAW+ Compute** now falls back to the scanned ID when the blueprint ID (0, 1, 2) cannot be opened for RAW.
+
+## Close-up quality (2.5)
+On the Lens screen the presets are 0.5x, 1x, 2x true crop and Macro.
+- **2x true crop**: shoots the main lens at full 50 MP and cuts the centre 12.5 MP out of it. Real sensor pixels, no interpolation.
+- **Macro**: the ultrawide's close-focus lens, run in the camera's macro autofocus mode, 5 frames, focus peaking on.
+- **Real autofocus before every shot**: an AF pass is triggered and the shot waits for it to lock (2.5 s limit). Tap the picture to choose the focus point, or use Manual focus (diopters) for exact control.
+- **Sharpest of 3/5/8**: takes the frames back to back, scores each by edge energy, saves only the sharpest.
+- **Camera processing at maximum** (only where the lens reports support): high-quality edge, noise reduction, chromatic-aberration, hot-pixel and shading modes; distortion correction (straightens the 0.5x edges); optical stabilisation; JPEG quality 100.
+- Light (torch) and focus peaking for close work. For the best low-noise result on still subjects use RAW+ Compute.
+
+## Peak quality (2.6)
+Aimed at the Motorola Edge 70 (Snapdragon 7 Gen 4, 50 MP main on a 1/1.56" sensor, OIS on the main lens, 100% DCI-P3 display). All of it is in RAW+ Compute.
+- **Noise-model merge**: the engine reads the sensor's own noise profile for every shot and uses it to decide which pixels are real motion (ghosts) and which are just noise, so more frames are merged in clean areas.
+- **Denoise** (Off / Soft / Std / Max chip): chroma noise is smoothed with an edge-aware filter at low resolution (colour never bleeds across edges), luma noise is pulled toward the local mean only where it is noise-like, then real edges are sharpened. On the synthetic host test, flat-area noise falls about 58% and overall PSNR rises about 0.7 dB at Std.
+- **Detail chip** (Soft / Std / Crisp): sharpening strength.
+- **Night+** (on by default): when the anti-shake shutter would force a high ISO, the burst uses a longer shutter (up to 1/20 s on the OIS main lens, 1/30 s on 0.5x, selfie and 2x, 1/40 s on Macro) to lower ISO. The sharpest-frame gate throws away any frame that shook.
+- **Wide colour P3** (on by default): output is converted to Display P3 and the JPEG carries its ICC profile, so the full gamut of the Edge 70 display is used. Turn it off for plain sRGB.
+- **JPEG quality 100** plus EXIF: make, model, time, exposure, ISO, aperture, focal length.
+- **HDR+** (on by default, needs 3+ frames): the burst adds one short frame at -2 EV (same ISO). Where the long-exposure merge is nearly clipped, the aligned short frame takes over smoothly, then the local tone mapper compresses the extra range. Sky, lamps and bright windows keep their detail. The burst uses at most 7 long frames plus the short one.
+- **Ultra HDR** (Android 14+, on by default): the engine also writes a 1/4-resolution gain map (up to 2 stops of boost, with a small knee so midtones stay put), attached to the JPEG as an Ultra HDR image. Compatible viewers (Google Photos, Gallery) show the highlights at HDR brightness on the Edge 70 panel; other viewers show the normal image. HDR+ short frames feed real highlight detail into it.
+- **CameraX 1.6.2**: CameraX 1.5.1 and older can crash in bindToLifecycle() on some Android 17 phones, and Extensions (HDR, Night, Bokeh) need 1.6+. compileSdk is 36 for this.
+- **Thermal and memory guard**: a burst is refused when the phone reports severe heat, cut to 4 frames when warm or when free RAM is low. Each shot adds a row to a capture log (see TESTING.md) and the last 10 show in the Lens report.
+- **Looks** (Natural / Rich / Film, Natural by default): an optional 17-point 3D LUT with trilinear interpolation, applied last in the encoded colour space. Rich is a gentle S-curve with slightly more colour. Film has soft blacks and highlights with a faint teal-shadow, warm-highlight split. Both are restrained on purpose; neutral greys stay within 3/255 of neutral.
+
+## Pipeline coverage against the computational-photography guide
+Black level and normalisation, lens shading map, sharpest-frame reference, 3-level tile pyramid alignment with sub-pixel refinement, noise-aware ghost rejection, edge-directed demosaic, WB plus camera matrix to sRGB or Display P3, guided-filter local tone mapping, optional 3D LUT, luma-only sharpening, DNG, EXIF, Ultra HDR gain map. Not built: the zero-shutter-lag RAW ring buffer (a continuous RAW stream at the full sensor size costs too much RAM, heat and battery on this phone to be worth it) and Mertens fusion (the HDR+ short-frame blend plus guided-filter tone mapping covers the same job).

@@ -20,6 +20,12 @@ struct Params {
     float sharpen;       // luma sharpening amount, 0..1
     int toneMap;         // 1 = local tone map, 0 = plain linear->sRGB (for testing)
     int minFrames;       // keep at least this many frames after the sharpness gate
+    float noiseS, noiseO;  // sensor noise model: variance = S*x + O on normalised raw (0 = unknown)
+    float denoise;       // residual denoise strength, 0 = off, 1 = standard
+    int gamut;           // 0 = sRGB output, 1 = Display P3 output
+    int look;            // 0 = Natural (no grading), 1 = Rich, 2 = Film: restrained 3D-LUT colour looks
+    uint8_t* gainOut;    // optional Ultra HDR gain map, RGBA8888, (cw*scale/4) x (ch*scale/4); 0..255 = 0..2 stops of boost, or nullptr
+    const float* frameGain;  // per-frame exposure gain relative to the long frames (1 = normal, >1.5 = short HDR frame) or nullptr
 };
 
 // Merges n RAW frames (aligned, ghost-rejected, demosaiced), tone maps and writes

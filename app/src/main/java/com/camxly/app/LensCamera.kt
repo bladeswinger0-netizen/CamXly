@@ -3,11 +3,15 @@ package com.camxly.app
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.graphics.YuvImage
 import android.hardware.camera2.*
+import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
@@ -23,7 +27,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.exifinterface.media.ExifInterface
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -97,6 +103,17 @@ class LensCamera(private val context: Context) {
     var sensorOrientation by mutableStateOf(90)
     var log by mutableStateOf<List<String>>(emptyList())
     var onSaved: (() -> Unit)? = null
+    /** Close-up controls. */
+    var minFocus by mutableStateOf(0f)           // diopters; 0 = fixed focus
+    var focusD by mutableStateOf<Float?>(null)   // manual focus in diopters, null = autofocus
+    var frames by mutableStateOf(1)              // 1 = single, otherwise keep the sharpest of N
+    var cropX by mutableStateOf(1f)              // 2 = true-pixel centre crop of the full-resolution frame
+    var torch by mutableStateOf(false)
+    @Volatile private var afRegion: MeteringRectangle? = null
+    @Volatile private var focusLocked = false
+
+    private class Burst(val n: Int, val crop: Float) { val frames = ArrayList<ByteArray>() }
+    @Volatile private var burst: Burst? = null
 
     private enum class Method { NONE, LOGICAL, CONCURRENT, SEQUENTIAL }
     private var method = Method.NONE
@@ -152,15 +169,58 @@ class LensCamera(private val context: Context) {
         return r
     }
 
-    private fun applyBase(b: CaptureRequest.Builder, ch: CameraCharacteristics, route: Route?) {
+    private fun lockMode(ch: CameraCharacteristics): Int? {
         val af = ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toList().orEmpty()
-        if (af.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)) {
+        val minD = ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        return when {
+            minD >= 10f && af.contains(CameraMetadata.CONTROL_AF_MODE_MACRO) -> CameraMetadata.CONTROL_AF_MODE_MACRO
+            af.contains(CameraMetadata.CONTROL_AF_MODE_AUTO) -> CameraMetadata.CONTROL_AF_MODE_AUTO
+            else -> null
+        }
+    }
+
+    private fun applyBase(b: CaptureRequest.Builder, ch: CameraCharacteristics, route: Route?, still: Boolean = false) {
+        val minD = ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        val af = ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toList().orEmpty()
+        val f = focusD
+        val lock = lockMode(ch)
+        if (f != null && minD > 0f) {
+            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, f.coerceIn(0f, minD))
+        } else if (still && focusLocked && lock != null) {
+            b.set(CaptureRequest.CONTROL_AF_MODE, lock)
+            afRegion?.let { b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
+        } else if (af.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            afRegion?.let { b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
         }
         b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+        if (torch && ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true) {
+            b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
+        }
         if (route != null && route.kind == Kind.ZOOM && Build.VERSION.SDK_INT >= 30) {
             b.set(CaptureRequest.CONTROL_ZOOM_RATIO, route.zoom)
         }
+    }
+
+    /** The camera's own best processing for stills, each only where the lens says it supports it. */
+    private fun applyQuality(b: CaptureRequest.Builder, ch: CameraCharacteristics) {
+        fun IntArray?.has(v: Int) = this?.contains(v) == true
+        if (ch.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES).has(CameraMetadata.EDGE_MODE_HIGH_QUALITY))
+            b.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+        if (ch.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES).has(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY))
+            b.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+        if (ch.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES).has(CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY))
+            b.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY)
+        if (ch.get(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES).has(CameraMetadata.HOT_PIXEL_MODE_HIGH_QUALITY))
+            b.set(CaptureRequest.HOT_PIXEL_MODE, CameraMetadata.HOT_PIXEL_MODE_HIGH_QUALITY)
+        if (ch.get(CameraCharacteristics.SHADING_AVAILABLE_MODES).has(CameraMetadata.SHADING_MODE_HIGH_QUALITY))
+            b.set(CaptureRequest.SHADING_MODE, CameraMetadata.SHADING_MODE_HIGH_QUALITY)
+        // Straightens the stretched edges of the 0.5x ultrawide.
+        if (ch.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES).has(CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY))
+            b.set(CaptureRequest.DISTORTION_CORRECTION_MODE, CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY)
+        if (ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION).has(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON))
+            b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
     }
 
     private fun stamp() = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
@@ -206,6 +266,9 @@ class LensCamera(private val context: Context) {
         sensorOrientation = capCh.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         previewW = prev.width; previewH = prev.height
         routeText = route.text()
+        minFocus = capCh.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        afRegion = null; focusLocked = false
+        if (minFocus <= 0f) focusD = null
         texture.setDefaultBufferSize(prev.width, prev.height)
         val ps = Surface(texture)
         r.preview = ps
@@ -270,20 +333,113 @@ class LensCamera(private val context: Context) {
 
     // ------------------------------------------------------------------ saving
     private fun onImage(reader: ImageReader, tag: String, yuv: Boolean, orientation: Int) {
-        val img = try { reader.acquireLatestImage() } catch (_: Throwable) { null } ?: return
-        val bytes = try {
-            if (yuv) yuvToJpeg(img) else {
-                val buf = img.planes[0].buffer
-                ByteArray(buf.remaining()).also { buf.get(it) }
+        while (true) {
+            val img = try { reader.acquireNextImage() } catch (_: Throwable) { null } ?: return
+            val bytes = try {
+                if (yuv) yuvToJpeg(img) else {
+                    val buf = img.planes[0].buffer
+                    ByteArray(buf.remaining()).also { buf.get(it) }
+                }
+            } catch (t: Throwable) { null } finally { runCatching { img.close() } }
+            if (bytes == null) { finishOne("Could not read the $tag frame"); continue }
+            // A frame arriving with no shot pending is a stray; drop it.
+            if (saving <= 0) continue
+            val bu = burst
+            if (bu != null) {
+                var ready = false
+                synchronized(bu) { bu.frames += bytes; ready = bu.frames.size >= bu.n }
+                if (ready) {
+                    burst = null
+                    worker.execute { develop(bu, tag, orientation, yuv) }
+                }
+            } else {
+                worker.execute {
+                    val msg = runCatching { saveBytes(bytes, tag, orientation, yuv) }.exceptionOrNull()?.message
+                    finishOne(msg?.let { "Save failed: $it" })
+                }
             }
-        } catch (t: Throwable) { null } finally { runCatching { img.close() } }
-        if (bytes == null) { finishOne("Could not read the $tag frame"); return }
-        // A frame arriving with no shot pending is a stray; drop it.
-        if (saving <= 0) return
-        worker.execute {
-            val msg = runCatching { saveBytes(bytes, tag, if (yuv) orientation else -1) }.exceptionOrNull()?.message
-            finishOne(msg?.let { "Save failed: $it" })
         }
+    }
+
+    /** Burst finished: keep the sharpest frame, crop it if 2x was asked for, and save it. */
+    private fun develop(bu: Burst, tag: String, orientation: Int, yuv: Boolean) {
+        val err = runCatching {
+            var best = 0
+            if (bu.frames.size > 1) {
+                var bestScore = -1.0
+                bu.frames.forEachIndexed { i, fr ->
+                    val sc = sharpness(fr)
+                    if (sc > bestScore) { bestScore = sc; best = i }
+                }
+            }
+            var bytes = bu.frames[best]
+            var deg = orientation
+            var force = yuv
+            if (bu.crop > 1f) {
+                val tagged = exifDegrees(bytes)
+                bytes = cropCenter(bytes, bu.crop)
+                if (tagged >= 0) deg = tagged
+                force = true
+            }
+            val name = tag + (if (bu.crop > 1f) "_2x" else "") + (if (bu.n > 1) "_best${bu.n}" else "")
+            saveBytes(bytes, name, deg, force)
+        }.exceptionOrNull()
+        bu.frames.clear()
+        finishOne(err?.let { "Save failed: ${it.message ?: it.javaClass.simpleName}" })
+    }
+
+    private fun exifDegrees(bytes: ByteArray): Int = runCatching {
+        when (ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            ExifInterface.ORIENTATION_NORMAL -> 0
+            else -> -1
+        }
+    }.getOrDefault(-1)
+
+    /** True-pixel centre crop of the full-resolution frame: real sensor detail, no upscaling. */
+    private fun cropCenter(bytes: ByteArray, factor: Float): ByteArray {
+        val dec = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+        try {
+            val w = dec.width
+            val h = dec.height
+            val cw = (w / factor).toInt() and 1.inv()
+            val chh = (h / factor).toInt() and 1.inv()
+            val x0 = (w - cw) / 2
+            val y0 = (h - chh) / 2
+            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            val bmp = dec.decodeRegion(Rect(x0, y0, x0 + cw, y0 + chh), opts)
+            val out = ByteArrayOutputStream(cw * chh / 4)
+            bmp.compress(Bitmap.CompressFormat.JPEG, 98, out)
+            bmp.recycle()
+            return out.toByteArray()
+        } finally {
+            dec.recycle()
+        }
+    }
+
+    /** Laplacian energy of the centre of a downsampled frame; higher is sharper. */
+    private fun sharpness(bytes: ByteArray): Double {
+        val o = BitmapFactory.Options().apply { inSampleSize = 4 }
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o) ?: return 0.0
+        val w = bmp.width
+        val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        bmp.recycle()
+        fun l(x: Int, y: Int): Int {
+            val c = px[y * w + x]
+            return ((c shr 16 and 255) * 3 + (c shr 8 and 255) * 6 + (c and 255)) / 10
+        }
+        var sum = 0.0
+        var n = 0
+        for (y in maxOf(1, h / 5) until minOf(h - 1, h * 4 / 5)) for (x in maxOf(1, w / 5) until minOf(w - 1, w * 4 / 5)) {
+            val lap = 4 * l(x, y) - l(x - 1, y) - l(x + 1, y) - l(x, y - 1) - l(x, y + 1)
+            sum += lap.toDouble() * lap
+            n++
+        }
+        return if (n == 0) 0.0 else sum / n
     }
 
     private fun finishOne(error: String?) {
@@ -291,6 +447,7 @@ class LensCamera(private val context: Context) {
         synchronized(this) { saving -= 1; if (saving <= 0) { saving = 0; done = true } }
         if (error != null) addLog(error)
         if (!done) return
+        burst = null
         shotToken++
         val hook = afterSingle
         afterSingle = null
@@ -305,26 +462,33 @@ class LensCamera(private val context: Context) {
         }
     }
 
-    private fun saveBytes(bytes: ByteArray, tag: String, exifOrientation: Int) {
+    private fun saveBytes(bytes: ByteArray, tag: String, sensorDeg: Int, yuv: Boolean) {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "CamXly_${tag}_${stamp()}.jpg")
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
             put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/CamXly")
         }
+        // Physical streams often ignore JPEG_ORIENTATION, so the pixels come out sideways with no
+        // rotation tag. Detect that (landscape pixels, no usable tag) and write the tag ourselves.
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        val landscape = o.outWidth > o.outHeight
         val r = context.contentResolver
         val uri = r.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("could not create file")
         try {
             r.openOutputStream(uri)!!.use { it.write(bytes) }
-            if (exifOrientation >= 0) {
-                val o = when (exifOrientation) {
-                    90 -> ExifInterface.ORIENTATION_ROTATE_90
-                    180 -> ExifInterface.ORIENTATION_ROTATE_180
-                    270 -> ExifInterface.ORIENTATION_ROTATE_270
-                    else -> ExifInterface.ORIENTATION_NORMAL
-                }
-                r.openFileDescriptor(uri, "rw")?.use { fd ->
-                    val ex = ExifInterface(fd.fileDescriptor)
-                    ex.setAttribute(ExifInterface.TAG_ORIENTATION, o.toString())
+            r.openFileDescriptor(uri, "rw")?.use { fd ->
+                val ex = ExifInterface(fd.fileDescriptor)
+                val cur = ex.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED)
+                val untagged = cur == ExifInterface.ORIENTATION_UNDEFINED || cur == ExifInterface.ORIENTATION_NORMAL
+                if (yuv || (untagged && landscape)) {
+                    val t = when (sensorDeg) {
+                        90 -> ExifInterface.ORIENTATION_ROTATE_90
+                        180 -> ExifInterface.ORIENTATION_ROTATE_180
+                        270 -> ExifInterface.ORIENTATION_ROTATE_270
+                        else -> ExifInterface.ORIENTATION_NORMAL
+                    }
+                    ex.setAttribute(ExifInterface.TAG_ORIENTATION, t.toString())
                     ex.saveAttributes()
                 }
             }
@@ -360,21 +524,24 @@ class LensCamera(private val context: Context) {
 
     private fun jpegOrientation(ch: CameraCharacteristics) = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
 
-    private fun armShot(count: Int) {
+    private fun armShot(count: Int, timeoutMs: Long = 15000L) {
         synchronized(this) { saving = count }
         val token = ++shotToken
         main.postDelayed({
             if (token == shotToken && busy) {
                 synchronized(this) { saving = 0 }
+                burst = null
                 afterSingle = null
                 busy = false
                 status = "The capture timed out. See the report."
                 addLog("Capture timed out")
             }
-        }, 15000)
+        }, timeoutMs)
     }
 
     private fun abortShot(msg: String) {
+        burst = null
+        focusLocked = false
         synchronized(this) { saving = 0 }
         shotToken++
         afterSingle = null
@@ -386,28 +553,122 @@ class LensCamera(private val context: Context) {
     fun shootSingle(force: Boolean = false) {
         if (busy && !force) return
         val r = rig ?: return
-        val dev = r.device ?: return
-        val s = r.session ?: return
-        val rd = r.reader ?: return
+        val n = if (dualMode) 1 else frames.coerceIn(1, 8)
+        val crop = if (dualMode) 1f else cropX
         busy = true
-        status = "Capturing ${r.lens.label}…"
-        armShot(1)
-        handler.post {
-            try {
-                val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-                b.addTarget(rd.surface)
-                applyBase(b, r.chars, r.route)
-                b.set(CaptureRequest.JPEG_QUALITY, 100.toByte())
-                b.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation(r.chars))
-                s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
-                    override fun onCaptureFailed(se: CameraCaptureSession, rq: CaptureRequest, f: CaptureFailure) {
-                        abortShot("Capture failed (reason ${f.reason})")
-                    }
-                }, handler)
-            } catch (t: Throwable) {
-                abortShot("Capture error: ${t.javaClass.simpleName} ${t.message}")
+        status = "Focusing…"
+        armShot(1, 15000L + n * 4000L)
+        burst = if (n > 1 || crop > 1f) Burst(n, crop) else null
+        lockFocus(r) { fireStills(r, n) }
+    }
+
+    private fun fireStills(r: Rig, n: Int) {
+        val dev = r.device ?: return abortShot("Camera closed")
+        val s = r.session ?: return abortShot("Camera closed")
+        val rd = r.reader ?: return abortShot("Camera closed")
+        main.post { status = if (n > 1) "Capturing $n frames, hold still…" else "Capturing ${r.lens.label}…" }
+        try {
+            val reqs = List(n) {
+                dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                    addTarget(rd.surface)
+                    applyBase(this, r.chars, r.route, true)
+                    applyQuality(this, r.chars)
+                    set(CaptureRequest.JPEG_QUALITY, 100.toByte())
+                    set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation(r.chars))
+                }.build()
+            }
+            val cb = object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureFailed(se: CameraCaptureSession, rq: CaptureRequest, f: CaptureFailure) {
+                    abortShot("Capture failed (reason ${f.reason})")
+                }
+                override fun onCaptureSequenceCompleted(se: CameraCaptureSession, id: Int, frame: Long) {
+                    focusLocked = false
+                    startPreview(r)
+                }
+            }
+            if (n == 1) s.capture(reqs[0], cb, handler) else s.captureBurst(reqs, cb, handler)
+        } catch (t: Throwable) {
+            abortShot("Capture error: ${t.javaClass.simpleName} ${t.message}")
+        }
+    }
+
+    /** Runs a real autofocus pass (macro mode on the close-focus lens) and waits for it to lock. */
+    private fun lockFocus(r: Rig, done: () -> Unit) {
+        if (focusD != null) { handler.post(done); return }
+        val dev = r.device
+        val s = r.session
+        val ps = if (r.dummy != null) r.dummy!!.surface else r.preview
+        val mode = lockMode(r.chars)
+        if (dev == null || s == null || ps == null || mode == null) { handler.post(done); return }
+        val fired = AtomicBoolean(false)
+        fun finish() {
+            if (fired.compareAndSet(false, true)) { focusLocked = true; done() }
+        }
+        val watcher = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(se: CameraCaptureSession, rq: CaptureRequest, result: TotalCaptureResult) {
+                val st = result.get(CaptureResult.CONTROL_AF_STATE)
+                if (st == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED || st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) finish()
             }
         }
+        try {
+            fun req(trigger: Boolean): CaptureRequest {
+                val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                b.addTarget(ps)
+                applyBase(b, r.chars, r.route)
+                b.set(CaptureRequest.CONTROL_AF_MODE, mode)
+                afRegion?.let { b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
+                if (trigger) b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                return b.build()
+            }
+            s.capture(req(true), watcher, handler)
+            s.setRepeatingRequest(req(false), watcher, handler)
+        } catch (t: Throwable) {
+            finish()
+            return
+        }
+        handler.postDelayed({ finish() }, 2500)
+    }
+
+    /** nx, ny: 0..1 on the visible (upright) preview. */
+    fun tapFocus(nx: Float, ny: Float) {
+        val r = rig ?: return
+        if (dualMode || busy) return
+        val ch = r.chars
+        if ((ch.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) < 1 || r.route.kind == Kind.ZOOM) return
+        val active: Rect = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        focusD = null
+        val z = cropX.coerceAtLeast(1f)
+        var u = 0.5f + (nx - 0.5f) / z
+        val v = 0.5f + (ny - 0.5f) / z
+        if (r.lens.front) u = 1f - u
+        val (sx, sy) = when (sensorOrientation) {
+            90 -> v to (1f - u)
+            270 -> (1f - v) to u
+            180 -> (1f - u) to (1f - v)
+            else -> u to v
+        }
+        val half = (active.width() * 0.06f).toInt()
+        val cx = active.left + (sx.coerceIn(0f, 1f) * active.width()).toInt()
+        val cy = active.top + (sy.coerceIn(0f, 1f) * active.height()).toInt()
+        afRegion = MeteringRectangle(
+            (cx - half).coerceIn(active.left, active.right - 2 * half),
+            (cy - half).coerceIn(active.top, active.bottom - 2 * half),
+            2 * half, 2 * half, MeteringRectangle.METERING_WEIGHT_MAX - 1
+        )
+        status = "Focusing…"
+        handler.post {
+            lockFocus(r) { focusLocked = false; startPreview(r); main.post { status = "Focused · ${r.lens.label}" } }
+        }
+    }
+
+    fun setManualFocus(d: Float?) {
+        focusD = d
+        rig?.let { r -> handler.post { startPreview(r) } }
+    }
+
+    fun toggleTorch() {
+        torch = !torch
+        rig?.let { r -> handler.post { startPreview(r) } }
     }
 
     // ------------------------------------------------------------------ dual: enter
@@ -671,6 +932,7 @@ class LensCamera(private val context: Context) {
                 bld.addTarget(ra.surface)
                 bld.addTarget(rb.surface)
                 applyBase(bld, r.chars, null)
+                applyQuality(bld, chars(a.id) ?: r.chars)
                 bld.set(CaptureRequest.JPEG_QUALITY, 100.toByte())
                 bld.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation(chars(a.id) ?: r.chars))
                 s.capture(bld.build(), object : CameraCaptureSession.CaptureCallback() {
@@ -696,6 +958,7 @@ class LensCamera(private val context: Context) {
                     val bld = r.device!!.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
                     bld.addTarget(r.reader!!.surface)
                     applyBase(bld, r.chars, r.route)
+                    applyQuality(bld, r.chars)
                     bld.set(CaptureRequest.JPEG_QUALITY, 100.toByte())
                     bld.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation(r.chars))
                     return bld.build()

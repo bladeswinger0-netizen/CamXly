@@ -48,6 +48,7 @@ fun LensScreen(startDual: Boolean, onBack: () -> Unit) {
     var second by remember { mutableStateOf<String?>(null) }
     var dual by remember { mutableStateOf(startDual) }
     var report by remember { mutableStateOf(false) }
+    var peak by remember { mutableStateOf(false) }
     var resumed by remember { mutableStateOf(true) }
     BackHandler(onBack = onBack)
 
@@ -72,9 +73,9 @@ fun LensScreen(startDual: Boolean, onBack: () -> Unit) {
         if (dual && b != null && b.id != a.id && b.front == a.front) cam.enterDual(a, b, t) else cam.open(a, t)
     }
     SideEffect {
-        renderer.peaking = false
+        renderer.peaking = peak
         renderer.zebra = false
-        renderer.zoom = 1f
+        renderer.zoom = if (dual) 1f else cam.cropX
         renderer.rotation = cam.sensorOrientation
         renderer.mirror = cam.current?.front == true
         renderer.texelX = 1.5f / cam.previewW
@@ -127,7 +128,7 @@ fun LensScreen(startDual: Boolean, onBack: () -> Unit) {
                     },
                     modifier = Modifier.fillMaxSize()
                 )
-                Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } })
+                Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { o -> cam.tapFocus(o.x / size.width, o.y / size.height) } })
                 Text(
                     cam.status, color = Ivory, fontSize = 12.sp,
                     modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp)
@@ -136,6 +137,27 @@ fun LensScreen(startDual: Boolean, onBack: () -> Unit) {
             }
         }
 
+        val backMain = lenses.firstOrNull { !it.front && it.role == Role.MAIN }
+        val backUw = lenses.firstOrNull { !it.front && it.role == Role.ULTRAWIDE }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (backUw != null) Chip("0.5×", !dual && want == backUw.id && cam.frames < 5 && cam.cropX == 1f) {
+                dual = false; cam.cropX = 1f; cam.frames = 1; want = backUw.id
+            }
+            if (backMain != null) {
+                Chip("1×", !dual && want == backMain.id && cam.cropX == 1f) {
+                    dual = false; cam.cropX = 1f; cam.frames = 1; want = backMain.id
+                }
+                Chip("2× true crop", !dual && want == backMain.id && cam.cropX > 1f) {
+                    dual = false; cam.cropX = 2f; want = backMain.id
+                }
+            }
+            if (backUw != null) Chip("Macro", !dual && want == backUw.id && cam.frames >= 5) {
+                dual = false; cam.cropX = 1f; cam.frames = 5; peak = true; want = backUw.id
+            }
+        }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -143,6 +165,7 @@ fun LensScreen(startDual: Boolean, onBack: () -> Unit) {
             if (lenses.isEmpty()) Text("Scanning…", color = Ivory, fontSize = 12.sp)
             lenses.forEach { l ->
                 Chip(l.label, want == l.id) {
+                    cam.cropX = 1f
                     if (second == l.id) second = want
                     want = l.id
                     if (dual && lenses.firstOrNull { it.id == second }?.front != l.front) second = null
@@ -165,6 +188,32 @@ fun LensScreen(startDual: Boolean, onBack: () -> Unit) {
                 }
             } else {
                 Text("Only one lens found by any route; dual shot is not possible.", color = Ivory.copy(alpha = 0.7f), fontSize = 11.sp)
+            }
+        }
+        if (!dual) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Chip(if (cam.frames == 1) "Single shot" else "Sharpest of ${cam.frames}", cam.frames > 1) {
+                    cam.frames = when (cam.frames) { 1 -> 3; 3 -> 5; 5 -> 8; else -> 1 }
+                }
+                Chip("Focus peaking", peak) { peak = !peak }
+                Chip("Light", cam.torch) { cam.toggleTorch() }
+            }
+            if (cam.minFocus > 0f) {
+                val f = cam.focusD
+                Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (f == null) {
+                        Text("Focus: auto · tap the picture to focus", color = Gold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Chip("Manual focus", false) { cam.setManualFocus(cam.minFocus / 2f) }
+                    } else {
+                        Box(Modifier.weight(1f)) {
+                            Dial("%.1f D".format(f), f, 0f..cam.minFocus) { cam.setManualFocus(it) }
+                        }
+                        Chip("AF", false) { cam.setManualFocus(null) }
+                    }
+                }
             }
         }
         val info = buildString {

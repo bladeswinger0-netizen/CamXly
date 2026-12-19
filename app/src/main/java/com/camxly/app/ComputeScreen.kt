@@ -45,6 +45,13 @@ fun ComputeScreen(onBack: () -> Unit) {
     var want by remember { mutableStateOf(Lens.MAIN) }
     var frames by remember { mutableIntStateOf(6) }
     var dng by remember { mutableStateOf(false) }
+    var wide by remember { mutableStateOf(true) }
+    var night by remember { mutableStateOf(true) }
+    var hdr by remember { mutableStateOf(true) }
+    var ultra by remember { mutableStateOf(true) }
+    var look by remember { mutableIntStateOf(0) }
+    var denoise by remember { mutableFloatStateOf(1f) }
+    var detail by remember { mutableFloatStateOf(0.45f) }
     var peak by remember { mutableStateOf(false) }
     var zeb by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf(false) }
@@ -160,6 +167,17 @@ fun ComputeScreen(onBack: () -> Unit) {
             Chip("Zebra", zeb) { zeb = !zeb }
             Chip("$frames frames", false) { frames = when (frames) { 4 -> 6; 6 -> 8; else -> 4 } }
             Chip("Save DNG", dng) { dng = !dng }
+            Chip("Wide colour P3", wide) { wide = !wide }
+            Chip("Night+", night) { night = !night }
+            Chip("HDR+", hdr) { hdr = !hdr }
+            Chip("Look: " + listOf("Natural", "Rich", "Film")[look], look != 0) { look = (look + 1) % 3 }
+            if (android.os.Build.VERSION.SDK_INT >= 34) Chip("Ultra HDR", ultra) { ultra = !ultra }
+            Chip("Denoise " + when { denoise <= 0f -> "off"; denoise < 1f -> "soft"; denoise < 1.4f -> "std"; else -> "max" }, denoise > 0f) {
+                denoise = when { denoise <= 0f -> 0.6f; denoise < 1f -> 1f; denoise < 1.4f -> 1.6f; else -> 0f }
+            }
+            Chip("Detail " + when { detail < 0.4f -> "soft"; detail < 0.6f -> "std"; else -> "crisp" }, false) {
+                detail = when { detail < 0.4f -> 0.45f; detail < 0.6f -> 0.75f; else -> 0.3f }
+            }
         }
         Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), Alignment.Center) {
             val on = !cam.busy
@@ -167,11 +185,11 @@ fun ComputeScreen(onBack: () -> Unit) {
                 Modifier.size(84.dp).clip(CircleShape)
                     .border(2.dp, Gold, CircleShape)
                     .background(if (on) Brush.radialGradient(listOf(Ivory, Gold, GoldDeep)) else Brush.radialGradient(listOf(Glass, Glass)))
-                    .pointerInput(frames, dng) {
+                    .pointerInput(frames, dng, wide, night, hdr, ultra, look, denoise, detail) {
                         // fires on finger lift so the tap itself can't shake the phone
                         detectTapGestures(onPress = {
                             val released = tryAwaitRelease()
-                            if (released && !cam.busy) cam.shoot(frames, dng, 0.45f)
+                            if (released && !cam.busy) cam.shoot(frames, ComputeCamera.Opts(dng, detail, denoise, wide, night, hdr, ultra, look))
                         })
                     }
             )
@@ -184,6 +202,11 @@ fun ComputeScreen(onBack: () -> Unit) {
         title = { Text("Lens report") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (cam.shotLog.isNotEmpty()) {
+                    Text("Recent shots (full log: Android/data/com.camxly.app/files/camxly_capture_log.csv)", fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
+                    cam.shotLog.forEach { Text("• $it", fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp)) }
+                    Text("Camera report", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+                }
                 cam.notes.forEach { Text(it, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp)) }
             }
         }

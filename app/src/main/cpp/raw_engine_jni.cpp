@@ -8,7 +8,8 @@ Java_com_camxly_app_NativeRaw_process(
     JNIEnv* env, jclass, jobjectArray frames, jint n, jint w, jint h, jint rowStrideBytes, jint cfa,
     jintArray black, jint white, jfloatArray neutral, jfloatArray fm, jfloatArray shade, jint sgw, jint sgh,
     jint x0, jint y0, jint cw, jint ch, jint scale, jfloat ev, jfloat sharpen, jint toneMap, jint minFrames,
-    jobject out, jintArray refOut) {
+    jfloat noiseS, jfloat noiseO, jfloat denoise, jint gamut, jint look, jfloatArray gains,
+    jobject out, jintArray refOut, jobject gainOut) {
     if (!frames || !black || !neutral || !out) return -20;
     std::vector<const uint16_t*> ptrs((size_t)n);
     for (int i = 0; i < n; i++) {
@@ -35,6 +36,14 @@ Java_com_camxly_app_NativeRaw_process(
     }
     p.x0 = x0; p.y0 = y0; p.cw = cw; p.ch = ch; p.scale = scale;
     p.evBias = ev; p.sharpen = sharpen; p.toneMap = toneMap; p.minFrames = minFrames;
+    std::vector<float> gn;
+    if (gains) {
+        gn.resize((size_t)n);
+        env->GetFloatArrayRegion(gains, 0, n, gn.data());
+        p.frameGain = gn.data();
+    }
+    if (gainOut) p.gainOut = static_cast<uint8_t*>(env->GetDirectBufferAddress(gainOut));
+    p.noiseS = noiseS; p.noiseO = noiseO; p.denoise = denoise; p.gamut = gamut; p.look = look;
     int ref = 0;
     int used;
     try {

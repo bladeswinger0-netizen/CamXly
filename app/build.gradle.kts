@@ -5,13 +5,13 @@ plugins {
 }
 android {
     namespace = "com.camxly.app"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         applicationId = "com.camxly.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "2.4.0"
+        versionCode = 6
+        versionName = "2.10.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     // Native RAW+ engine needs an x86_64 Linux NDK (GitHub Actions). On-device
@@ -54,7 +54,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
-    val cx = "1.5.1"
+    val cx = "1.6.2"  // 1.5.1 and older can crash in bindToLifecycle() on some Android 17 phones; Extensions need 1.6+
     implementation("androidx.camera:camera-core:$cx")
     implementation("androidx.camera:camera-camera2:$cx")
     implementation("androidx.camera:camera-lifecycle:$cx")
