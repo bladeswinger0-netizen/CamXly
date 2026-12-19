@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.22.1)
+project("raw_engine" LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3")
+add_library(raw_engine SHARED raw_engine_jni.cpp e70_core.cpp)
+# 16 KB page size support for Android 15+ devices
+target_link_options(raw_engine PRIVATE "-Wl,-z,max-page-size=16384")
+find_library(log-lib log)
+target_link_libraries(raw_engine ${log-lib})
