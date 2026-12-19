@@ -235,7 +235,7 @@ class ComputeCamera(private val context: Context) {
     fun refreshPreview() { handler.post { startPreview() } }
 
     fun setEv(stops: Float) { evUser = stops; refreshPreview() }
-    fun setFocus(diopters: Float?) { focus = diopters; refreshPreview() }
+    fun updateFocus(diopters: Float?) { focus = diopters; refreshPreview() }
 
     /** nx, ny are 0..1 positions on the upright (portrait) preview, origin top-left. */
     fun tapFocus(nx: Float, ny: Float) {

@@ -112,7 +112,7 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
     @Volatile private var overlayOn = false
     @Volatile private var lastOv = 0L
 
-    fun setMacroShots(n: Int) { macroShots = n; prefs.edit().putInt("macroshots", n).apply() }
+    fun updateMacroShots(n: Int) { macroShots = n; prefs.edit().putInt("macroshots", n).apply() }
     fun toggleMacroLens() { useMacroLens = !useMacroLens; prefs.edit().putBoolean("macrolens", useMacroLens).apply(); bind() }
     fun toggleTorch() {
         torch = !torch
@@ -257,9 +257,9 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
-    fun setAspect(v: Int) { aspect = v; prefs.edit().putInt("aspect", v).apply(); bind() }
-    fun setGeotag(v: Boolean) { geotag = v; prefs.edit().putBoolean("geotag", v).apply() }
-    fun setMirror(v: Boolean) { mirror = v; prefs.edit().putBoolean("mirror", v).apply() }
+    fun updateAspect(v: Int) { aspect = v; prefs.edit().putInt("aspect", v).apply(); bind() }
+    fun updateGeotag(v: Boolean) { geotag = v; prefs.edit().putBoolean("geotag", v).apply() }
+    fun updateMirror(v: Boolean) { mirror = v; prefs.edit().putBoolean("mirror", v).apply() }
     fun refreshLatest() { latest = runCatching { Gallery.query(context, 1).firstOrNull() }.getOrNull() }
 
     @SuppressLint("MissingPermission")

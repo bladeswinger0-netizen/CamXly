@@ -11,14 +11,22 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = 1
-        versionName = "1.0.0"
+        versionName = "2.0.2"
         ndk { abiFilters += "arm64-v8a" }
     }
-    ndkVersion = "27.0.12077973"
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+    // Native RAW+ engine needs an x86_64 Linux NDK (GitHub Actions). On-device
+    // builds (Termux) skip it automatically; force with -PwithNative=true/false.
+    val nativeProp = providers.gradleProperty("withNative").orNull
+    val onAndroidHost = System.getProperty("os.arch").orEmpty().let { it.contains("aarch64") || it.contains("arm") } ||
+        System.getenv("TERMUX_VERSION") != null || System.getProperty("java.vendor").orEmpty().contains("Android")
+    val withNative = nativeProp?.toBoolean() ?: !onAndroidHost
+    if (withNative) {
+        ndkVersion = "27.0.12077973"
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
     }
     signingConfigs {

@@ -141,7 +141,7 @@ private fun CameraScreen(openStudio: () -> Unit, openGallery: () -> Unit, openCo
     var lapseRunning by remember { mutableStateOf(false) }
     var burstN by remember { mutableIntStateOf(0) }
     val locPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
-        e.setGeotag(r.values.any { it })
+        e.updateGeotag(r.values.any { it })
     }
     val fire: () -> Unit = {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -366,14 +366,14 @@ private fun CameraScreen(openStudio: () -> Unit, openGallery: () -> Unit, openCo
                     Chip(if (burstN == 0) "Burst off" else "Burst $burstN", burstN > 0) {
                         burstN = when (burstN) { 0 -> 3; 3 -> 5; 5 -> 10; else -> 0 }
                     }
-                    Chip(if (e.aspect == 0) "4:3" else "16:9", false) { e.setAspect(1 - e.aspect) }
+                    Chip(if (e.aspect == 0) "4:3" else "16:9", false) { e.updateAspect(1 - e.aspect) }
                     Chip("Geotag", e.geotag) {
-                        if (e.geotag) e.setGeotag(false)
+                        if (e.geotag) e.updateGeotag(false)
                         else locPerm.launch(
                             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
                         )
                     }
-                    Chip("Mirror selfie", e.mirror) { e.setMirror(!e.mirror) }
+                    Chip("Mirror selfie", e.mirror) { e.updateMirror(!e.mirror) }
                     Chip("RAW+ Compute", true, openCompute)
                     Chip("Gallery", false, openGallery)
                     Chip("Studio", false, openStudio)
@@ -381,7 +381,7 @@ private fun CameraScreen(openStudio: () -> Unit, openGallery: () -> Unit, openCo
                 Mode.MACRO -> Scroller {
                     Chip("RAW+ Compute", true, openCompute)
                     Chip(if (e.macroShots == 1) "Single shot" else "Best of ${e.macroShots}", true) {
-                        e.setMacroShots(when (e.macroShots) { 1 -> 3; 3 -> 5; 5 -> 8; else -> 1 })
+                        e.updateMacroShots(when (e.macroShots) { 1 -> 3; 3 -> 5; 5 -> 8; else -> 1 })
                     }
                     if (e.macroLensId != null) Chip("Macro lens", e.useMacroLens) { e.toggleMacroLens() }
                     Chip(if (timer == 0) "Timer off" else "Timer ${timer}s", timer > 0) {

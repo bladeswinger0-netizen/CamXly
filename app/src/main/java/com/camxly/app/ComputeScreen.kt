@@ -143,12 +143,12 @@ fun ComputeScreen(onBack: () -> Unit) {
                 val f = cam.focus
                 if (f == null) Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Focus: auto", color = Gold, fontSize = 12.sp, modifier = Modifier.width(96.dp))
-                    Chip("Manual focus", false) { cam.setFocus(cam.minFocus / 2f) }
+                    Chip("Manual focus", false) { cam.updateFocus(cam.minFocus / 2f) }
                 } else Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
-                        Dial("%.1f D".format(f), f, 0f..cam.minFocus) { cam.setFocus(it) }
+                        Dial("%.1f D".format(f), f, 0f..cam.minFocus) { cam.updateFocus(it) }
                     }
-                    Chip("AF", false) { cam.setFocus(null) }
+                    Chip("AF", false) { cam.updateFocus(null) }
                 }
             }
         }

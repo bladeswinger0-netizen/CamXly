@@ -1,6 +1,4 @@
-# CamXly — Cinematic Camera
-
-A native Android camera experience with a restrained graphite-and-tungsten visual identity. The camera engine and native RAW+ Compute pipeline are retained; this release refreshes the interface rather than replacing capture internals.
+# CamXly
 
 Pro camera app (Kotlin, Jetpack Compose, CameraX 1.5, ML Kit).
 
@@ -10,11 +8,6 @@ Pro camera app (Kotlin, Jetpack Compose, CameraX 1.5, ML Kit).
 3. When the run is green, download the **CamXly-APK** artifact and install `app-debug.apk`.
 
 No Gradle wrapper is included. CI installs Gradle 8.9 and Java 17. To build locally, run `gradle :app:assembleDebug`.
-
-## Visual direction
-- Graphite-black surfaces, warm tungsten highlights and restrained recording red.
-- Compact camera status rail, rounded live monitor and a dedicated mode rail.
-- Consistent controls across camera, gallery and studio.
 
 ## Features
 - **Photo**: tap to focus, pinch zoom, lens presets (0.5x, 1x, 2x, 5x, 10x where the phone has them), timer, interval shooting, burst (3/5/10), 4:3 or 16:9, geotag, selfie mirror, grid with horizon level, volume-key shutter, flash, flip, document scanner
