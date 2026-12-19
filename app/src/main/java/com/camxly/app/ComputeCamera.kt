@@ -66,6 +66,9 @@ class ComputeCamera(private val context: Context) {
     var onSaved: (() -> Unit)? = null
 
     private val charCache = HashMap<String, CameraCharacteristics>()
+    /** Lens -> the camera ID that actually worked on this phone (the blueprint ID unless it failed). */
+    private val resolved = HashMap<Lens, String>()
+    private fun idOf(l: Lens) = resolved[l] ?: l.id
     private var chars: CameraCharacteristics? = null
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
@@ -98,16 +101,33 @@ class ComputeCamera(private val context: Context) {
     fun probe() {
         val av = LinkedHashMap<Lens, Boolean>()
         val n = ArrayList<String>()
-        val listed = runCatching { manager.cameraIdList.toList() }.getOrDefault(emptyList())
-        n += "Camera IDs reported by Android: ${listed.joinToString(", ")}"
+        val scan = runCatching { LensHub.scan(context) }.getOrNull()
+        n += "Camera IDs reported by Android: ${runCatching { manager.cameraIdList.joinToString(", ") }.getOrDefault("?")}"
+        if (scan != null) n += scan.notes
+        fun alternatives(l: Lens): List<String> {
+            val ls = scan?.lenses.orEmpty()
+            return when (l) {
+                Lens.WIDE, Lens.MACRO -> ls.filter { !it.front && it.role == Role.ULTRAWIDE }
+                Lens.MAIN, Lens.ZOOM2 -> ls.filter { it.role == Role.MAIN }
+                Lens.SELFIE -> ls.filter { it.front }
+            }.map { it.id }
+        }
+        resolved.clear()
         for (l in Lens.entries) {
-            val r = runCatching { rawCapable(characteristicsOf(l.id)) }
-            val ok = r.getOrDefault(false)
-            av[l] = ok
-            if (!ok) {
+            val tried = (listOf(l.id) + alternatives(l)).distinct()
+            var ok = false
+            for (id in tried) {
+                val r = runCatching { rawCapable(characteristicsOf(id)) }
+                if (r.getOrDefault(false)) {
+                    ok = true
+                    resolved[l] = id
+                    if (id != l.id) n += "${l.label}: blueprint ID ${l.id} failed, using ID $id instead"
+                    break
+                }
                 val e = r.exceptionOrNull()
-                n += "${l.label} (ID ${l.id}): " + if (e != null) "${e.javaClass.simpleName}: ${e.message}" else "no RAW_SENSOR output"
+                n += "${l.label} (ID $id): " + if (e != null) "${e.javaClass.simpleName}: ${e.message}" else "no RAW_SENSOR output"
             }
+            av[l] = ok
         }
         available = av
         notes = n
@@ -121,7 +141,7 @@ class ComputeCamera(private val context: Context) {
         val gen = ++openGen
         closeInternal()
         lens = target
-        val ch = runCatching { characteristicsOf(target.id) }.getOrNull()
+        val ch = runCatching { characteristicsOf(idOf(target)) }.getOrNull()
         if (ch == null || !rawCapable(ch)) { status = "${target.label}: RAW camera not available"; return }
         chars = ch
         sensorOrientation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
@@ -144,7 +164,7 @@ class ComputeCamera(private val context: Context) {
         }
         status = "Opening ${target.label}…"
         try {
-            manager.openCamera(target.id, object : CameraDevice.StateCallback() {
+            manager.openCamera(idOf(target), object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     if (gen != openGen) { camera.close(); return }
                     device = camera
@@ -156,11 +176,11 @@ class ComputeCamera(private val context: Context) {
                     if (device === camera) device = null
                     if (error == CameraDevice.StateCallback.ERROR_CAMERA_IN_USE && attempt < 4 && gen == openGen) {
                         main.postDelayed({ if (gen == openGen) open(target, texture, attempt + 1) }, 400)
-                    } else main.post { status = "Camera error $error on ID ${target.id}" }
+                    } else main.post { status = "Camera error $error on ID ${idOf(target)}" }
                 }
             }, handler)
         } catch (t: Throwable) {
-            status = "Could not open ID ${target.id}: ${t.javaClass.simpleName} ${t.message}"
+            status = "Could not open ID ${idOf(target)}: ${t.javaClass.simpleName} ${t.message}"
         }
     }
 
@@ -177,7 +197,7 @@ class ComputeCamera(private val context: Context) {
                     main.post { status = "Ready" }
                 }
                 override fun onConfigureFailed(s: CameraCaptureSession) {
-                    main.post { status = "Session failed for ID ${lens.id}" }
+                    main.post { status = "Session failed for ID ${idOf(lens)}" }
                 }
             }, handler)
         } catch (t: Throwable) {

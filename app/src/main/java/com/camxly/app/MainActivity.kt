@@ -98,7 +98,12 @@ private fun Root() {
         screen == "studio" -> Studio { screen = "cam" }
         screen == "gallery" -> GalleryScreen { screen = "cam" }
         screen == "compute" && granted -> ComputeScreen { screen = "cam" }
-        granted -> CameraScreen({ screen = "studio" }, { screen = "gallery" }, { screen = "compute" })
+        screen == "lens" && granted -> LensScreen(false) { screen = "cam" }
+        screen == "dual" && granted -> LensScreen(true) { screen = "cam" }
+        granted -> CameraScreen(
+            { screen = "studio" }, { screen = "gallery" }, { screen = "compute" },
+            { screen = "lens" }, { screen = "dual" }
+        )
         else -> Column(
             Modifier.fillMaxSize().background(Ink),
             Arrangement.Center, Alignment.CenterHorizontally
@@ -124,7 +129,10 @@ private fun Root() {
 }
 
 @Composable
-private fun CameraScreen(openStudio: () -> Unit, openGallery: () -> Unit, openCompute: () -> Unit) {
+private fun CameraScreen(
+    openStudio: () -> Unit, openGallery: () -> Unit, openCompute: () -> Unit,
+    openLens: () -> Unit, openDual: () -> Unit
+) {
     val ctx = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
@@ -343,7 +351,14 @@ private fun CameraScreen(openStudio: () -> Unit, openGallery: () -> Unit, openCo
         Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(top = 6.dp)) {
             when (e.mode) {
                 Mode.PHOTO -> Scroller {
-                    Chip(if (timer == 0) "Timer off" else "Timer ${timer}s", timer > 0) {
+                    if (e.secondRearId != null && !e.front) {
+                        Chip(if (e.useUltra) "Lens: 2nd 50MP" else "Lens: Main 50MP", e.useUltra) { e.toggleUltra() }
+                    }
+                    // Always shown: these find lenses the normal camera list hides.
+                    Chip("All lenses", false, openLens)
+                    Chip("Dual shot", false, openDual)
+                    Chip(if (e.tone == 0) "Look: Natural" else "Look: Punchy", e.tone == 1) { e.cycleTone() }
+                                        Chip(if (timer == 0) "Timer off" else "Timer ${timer}s", timer > 0) {
                         timer = when (timer) { 0 -> 3; 3 -> 5; 5 -> 10; else -> 0 }
                     }
                     Chip(if (lapse == 0) "Interval off" else "Interval ${lapse}s", lapse > 0) {
@@ -367,6 +382,11 @@ private fun CameraScreen(openStudio: () -> Unit, openGallery: () -> Unit, openCo
                         burstN = when (burstN) { 0 -> 3; 3 -> 5; 5 -> 10; else -> 0 }
                     }
                     Chip(if (e.aspect == 0) "4:3" else "16:9", false) { e.updateAspect(1 - e.aspect) }
+                    Chip(
+                        if (e.lastMp > 0) "Max res ${if (e.fullRes) "ON" else "OFF"} · %.0f MP".format(e.lastMp)
+                        else "Max res ${if (e.fullRes) "ON" else "OFF"}",
+                        e.fullRes
+                    ) { e.toggleFullRes() }
                     Chip("Geotag", e.geotag) {
                         if (e.geotag) e.updateGeotag(false)
                         else locPerm.launch(
@@ -379,7 +399,14 @@ private fun CameraScreen(openStudio: () -> Unit, openGallery: () -> Unit, openCo
                     Chip("Studio", false, openStudio)
                 }
                 Mode.MACRO -> Scroller {
+                    Chip(if (e.tone == 0) "Look: Natural" else "Look: Punchy", e.tone == 1) { e.cycleTone() }
+                                        Chip(
+                        if (e.lastMp > 0) "Max res ${if (e.fullRes) "ON" else "OFF"} · %.0f MP".format(e.lastMp)
+                        else "Max res ${if (e.fullRes) "ON" else "OFF"}",
+                        e.fullRes
+                    ) { e.toggleFullRes() }
                     Chip("RAW+ Compute", true, openCompute)
+                    Chip("All lenses", false, openLens)
                     Chip(if (e.macroShots == 1) "Single shot" else "Best of ${e.macroShots}", true) {
                         e.updateMacroShots(when (e.macroShots) { 1 -> 3; 3 -> 5; 5 -> 8; else -> 1 })
                     }

@@ -11,7 +11,7 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = 1
-        versionName = "2.0.2"
+        versionName = "2.4.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     // Native RAW+ engine needs an x86_64 Linux NDK (GitHub Actions). On-device

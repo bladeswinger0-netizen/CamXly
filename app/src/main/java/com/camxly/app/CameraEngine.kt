@@ -16,6 +16,7 @@ import android.location.Location
 import android.location.LocationManager
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
@@ -93,6 +94,10 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
     var maxZoom by mutableStateOf(1f)
     var busy by mutableStateOf(false)
     var aspect by mutableStateOf(prefs.getInt("aspect", 0))
+    var tone by mutableStateOf(prefs.getInt("tone", 0)) // 0 Natural, 1 Punchy (iPhone-style contrast)
+    var fullRes by mutableStateOf(prefs.getBoolean("fullres", true))
+    var fullResActive by mutableStateOf(false)
+    var lastMp by mutableStateOf(0.0)
     var geotag by mutableStateOf(prefs.getBoolean("geotag", false))
     var mirror by mutableStateOf(prefs.getBoolean("mirror", true))
     var tilt by mutableStateOf(0f)
@@ -101,6 +106,9 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
     var macroShots by mutableStateOf(prefs.getInt("macroshots", 5))
     var useMacroLens by mutableStateOf(prefs.getBoolean("macrolens", true))
     var macroLensId by mutableStateOf<String?>(null)
+    var secondRearId by mutableStateOf<String?>(null)
+    var useUltra by mutableStateOf(false)
+    private var dualStage = 0
     private var macroRun = false
     private val macroUris = mutableListOf<Uri>()
     var peaking by mutableStateOf(false)
@@ -133,6 +141,7 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
             val mainId = CameraSelector.DEFAULT_BACK_CAMERA.filter(p.availableCameraInfos)
                 .firstOrNull()?.let { Camera2CameraInfo.from(it).cameraId }
             val mainD = backs.firstOrNull { it.first == mainId }?.second ?: 0f
+            secondRearId = backs.firstOrNull { it.first != mainId }?.first
             backs.maxByOrNull { it.second }
                 ?.takeIf { it.first != mainId && it.second > mainD * 1.4f && it.second > 0f }?.first
         }.getOrNull()
@@ -257,6 +266,18 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
+    fun toggleUltra() { useUltra = !useUltra; zoom = 1f; bind() }
+
+    /** Takes one photo on the main 50 MP camera, then one on the second 50 MP rear camera. */
+    fun dualShot() {
+        if (busy || front || secondRearId == null) { toast("Needs a back camera and a second rear lens"); return }
+        dualStage = 1
+        useUltra = false
+        bind()
+        uiHandler.postDelayed({ takePhoto() }, 400)
+    }
+    fun cycleTone() { tone = (tone + 1) % 2; prefs.edit().putInt("tone", tone).apply(); bind() }
+    fun toggleFullRes() { fullRes = !fullRes; prefs.edit().putBoolean("fullres", fullRes).apply(); bind() }
     fun updateAspect(v: Int) { aspect = v; prefs.edit().putInt("aspect", v).apply(); bind() }
     fun updateGeotag(v: Boolean) { geotag = v; prefs.edit().putBoolean("geotag", v).apply() }
     fun updateMirror(v: Boolean) { mirror = v; prefs.edit().putBoolean("mirror", v).apply() }
@@ -294,6 +315,7 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
     private var active: Recording? = null
     private var closed = false
     private val main = ContextCompat.getMainExecutor(context)
+    private val uiHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val scanner = BarcodeScanning.getClient()
     private val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
@@ -344,8 +366,9 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
                 look = AiLook.VISION
             }
         }
-        if (mode == Mode.MACRO && useMacroLens && !front) {
-            val id = macroLensId
+        val ultraWanted = useUltra && !front && (mode == Mode.PHOTO || mode == Mode.PRO)
+        if ((mode == Mode.MACRO && useMacroLens && !front) || ultraWanted) {
+            val id = if (ultraWanted) (secondRearId ?: macroLensId) else macroLensId
             if (id != null) {
                 val ms = CameraSelector.Builder().addCameraFilter(CameraFilter { infos ->
                     infos.filter { runCatching { Camera2CameraInfo.from(it).cameraId == id }.getOrDefault(false) }
@@ -408,12 +431,39 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
                     .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY).build()
             )
         } else {
+            // Full sensor resolution (e.g. 50 MP) when the phone exposes it to apps.
+            // Only for 4:3 JPEG; RAW and 16:9 keep the normal binned stream.
+            val wantFull = fullRes && aspect == 0 && !(raw && mode == Mode.PRO)
+            val captureRs = if (wantFull) ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+                .build() else rs
             val ib = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                .setResolutionSelector(rs)
+                .setResolutionSelector(captureRs)
                 .setFlashMode(flash)
             if (raw && mode == Mode.PRO) ib.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW)
+            // Ask the camera HAL for its best processing on every still.
+            if (!(raw && mode == Mode.PRO)) {
+                val ex = androidx.camera.camera2.interop.Camera2Interop.Extender(ib)
+                ex.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
+                ex.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+                ex.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY)
+                ex.setCaptureRequestOption(CaptureRequest.SHADING_MODE, CaptureRequest.SHADING_MODE_HIGH_QUALITY)
+                ex.setCaptureRequestOption(CaptureRequest.HOT_PIXEL_MODE, CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY)
+                ex.setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                if (tone == 1) {
+                    // Gentle S-curve, applied by the ISP (ignored by phones that don't support it).
+                    val curve = floatArrayOf(0f,0f, 0.10f,0.065f, 0.25f,0.20f, 0.50f,0.50f, 0.75f,0.80f, 0.90f,0.935f, 1f,1f)
+                    ex.setCaptureRequestOption(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
+                    val tc = android.hardware.camera2.params.TonemapCurve(curve, curve, curve)
+                    ex.setCaptureRequestOption(CaptureRequest.TONEMAP_CURVE, tc)
+                }
+            }
+            ib.setJpegQuality(100)
             imageCapture = ib.build().also { cases += it }
+            fullResActive = false
             if ((mode == Mode.PRO && !raw) || visionOn || overlayOn) cases += makeAnalysis(rs)
         }
         val preview = previewBuilder.build()
@@ -551,7 +601,28 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
             override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                 busy = false
                 refreshLatest()
+                if (fullRes && aspect == 0) output.savedUri?.let { u -> worker.execute {
+                    val mp = runCatching {
+                        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        context.contentResolver.openInputStream(u)?.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }
+                        o.outWidth.toLong() * o.outHeight / 1_000_000.0
+                    }.getOrDefault(0.0)
+                    main.execute { fullResActive = mp > 20.0; lastMp = mp }
+                } }
                 if (macroRun) output.savedUri?.let { macroUris += it }
+                if (dualStage == 1) {
+                    dualStage = 2
+                    useUltra = true
+                    bind()
+                    uiHandler.postDelayed({ takePhoto() }, 1200)
+                    return
+                } else if (dualStage == 2) {
+                    dualStage = 0
+                    useUltra = false
+                    bind()
+                    toast("Saved main + ultra-wide")
+                    return
+                }
                 if (burstLeft > 0) {
                     burstLeft--
                     takePhoto()
@@ -562,6 +633,7 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
             }
             override fun onError(exception: ImageCaptureException) {
                 busy = false
+                if (dualStage != 0) { dualStage = 0; useUltra = false; bind() }
                 burstLeft = 0
                 macroRun = false
                 macroUris.clear()

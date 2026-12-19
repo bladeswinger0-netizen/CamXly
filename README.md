@@ -29,3 +29,10 @@ Open it from the "RAW+ Compute" chip in Photo or Macro mode. It talks to Camera2
 - Viewfinder: OpenGL ES 3.0 with live Sobel focus peaking and zebra stripes, tap to focus, manual focus in diopters, EV bias.
 - Saves a JPEG to DCIM/CamXly, and optionally the reference frame as DNG.
 - Building needs the NDK 27 and CMake 3.22.1; the GitHub workflow installs both.
+
+## All lenses and Dual shot (2.4)
+Open **All lenses** or **Dual shot** from Photo (All lenses is also in Macro).
+- **Lens scan**: probes every camera ID 0 to 9 (not only the ones Android lists), plus the physical members of logical cameras. Each lens is labelled by its field of view (0.5x, 1x, 2x, Macro, Selfie) and marked listed or HIDDEN. The chips always appear; they no longer depend on CameraX exposing a second rear camera.
+- **Reaching a hidden lens**, tried in order: open its ID directly; open it as a physical stream inside its logical camera; zoom a logical camera below 1x. The Lens report shows which route worked or why each failed.
+- **Dual shot**, tried in order: (1) one logical camera with both lenses as physical streams, which is the same instant; (2) two cameras opened together through Android's concurrent-camera list (a few ms apart, up to about 1440p each); (3) one lens after the other. The screen says which method the phone allowed. Both photos are saved to DCIM/CamXly with the lens in the file name.
+- **RAW+ Compute** now falls back to the scanned ID when the blueprint ID (0, 1, 2) cannot be opened for RAW.
