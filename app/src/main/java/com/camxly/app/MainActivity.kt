@@ -351,6 +351,7 @@ private fun CameraScreen(
         Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(top = 6.dp)) {
             when (e.mode) {
                 Mode.PHOTO -> Scroller {
+                    if (!e.front) Chip("Both at once", false) { e.dualTogether() }
                     if (e.secondRearId != null && !e.front) {
                         Chip(if (e.useUltra) "Lens: 2nd 50MP" else "Lens: Main 50MP", e.useUltra) { e.toggleUltra() }
                     }

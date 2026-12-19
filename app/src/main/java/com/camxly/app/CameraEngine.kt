@@ -276,6 +276,33 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
         bind()
         uiHandler.postDelayed({ takePhoto() }, 400)
     }
+    /** Captures both physical rear cameras through one logical Camera2 request. */
+    fun dualTogether() {
+        if (busy || front) {
+            toast("Use the back camera")
+            return
+        }
+
+        val dual = DualCapture(context)
+        if (dual.plan() == null) {
+            dual.destroy()
+            toast("This phone does not expose two rear cameras together")
+            return
+        }
+
+        busy = true
+        provider?.unbindAll()
+        camera = null
+
+        dual.start { message ->
+            dual.destroy()
+            busy = false
+            toast(message)
+            refreshLatest()
+            if (!closed) bind()
+        }
+    }
+
     fun cycleTone() { tone = (tone + 1) % 2; prefs.edit().putInt("tone", tone).apply(); bind() }
     fun toggleFullRes() { fullRes = !fullRes; prefs.edit().putBoolean("fullres", fullRes).apply(); bind() }
     fun updateAspect(v: Int) { aspect = v; prefs.edit().putInt("aspect", v).apply(); bind() }
