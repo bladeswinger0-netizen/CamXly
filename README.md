@@ -62,3 +62,6 @@ Aimed at the Motorola Edge 70 (Snapdragon 7 Gen 4, 50 MP main on a 1/1.56" senso
 
 ## Pipeline coverage against the computational-photography guide
 Black level and normalisation, lens shading map, sharpest-frame reference, 3-level tile pyramid alignment with sub-pixel refinement, noise-aware ghost rejection, edge-directed demosaic, WB plus camera matrix to sRGB or Display P3, guided-filter local tone mapping, optional 3D LUT, luma-only sharpening, DNG, EXIF, Ultra HDR gain map. Not built: the zero-shutter-lag RAW ring buffer (a continuous RAW stream at the full sensor size costs too much RAM, heat and battery on this phone to be worth it) and Mertens fusion (the HDR+ short-frame blend plus guided-filter tone mapping covers the same job).
+
+## Video safety (2.11)
+Audit result: Cinema already offers only the frame rates, qualities and HDR the phone reports, and falls back if a combination fails to bind. Added: a recording is refused if the phone is severely hot or under about 300 MB free; during recording it checks every 5 s and stops cleanly (file saved) when heat becomes severe or free space falls under about 120 MB; the end-of-recording message now names the cause (storage full, encoder failed, camera stopped, limit reached). A warm phone gets a warning before 4K or 60+ fps.

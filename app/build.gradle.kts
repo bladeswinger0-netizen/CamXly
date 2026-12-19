@@ -10,8 +10,8 @@ android {
         applicationId = "com.camxly.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "2.10.0"
+        versionCode = 7
+        versionName = "2.11.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     // Native RAW+ engine needs an x86_64 Linux NDK (GitHub Actions). On-device

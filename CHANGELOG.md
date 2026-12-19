@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2.11.0 (video safety)
+- Pre-record checks: thermal (refuse at severe) and free storage (300 MB).
+- Mid-record guard every 5 s: stop and save at severe heat or under 120 MB free.
+- Specific Finalize error messages.
+
 ## 2.10.0 (3D LUT looks)
 - Optional Natural / Rich / Film looks through a 17^3 trilinear 3D LUT at the end of the native pipeline; Natural bypasses it.
 - UI chip Look; capture log gets a look column.

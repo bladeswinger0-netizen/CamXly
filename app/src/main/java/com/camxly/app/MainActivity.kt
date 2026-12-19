@@ -351,13 +351,12 @@ private fun CameraScreen(
         Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(top = 6.dp)) {
             when (e.mode) {
                 Mode.PHOTO -> Scroller {
-                    if (!e.front) Chip("Both at once", false) { e.dualTogether() }
                     if (e.secondRearId != null && !e.front) {
                         Chip(if (e.useUltra) "Lens: 2nd 50MP" else "Lens: Main 50MP", e.useUltra) { e.toggleUltra() }
                     }
                     // Always shown: these find lenses the normal camera list hides.
                     Chip("All lenses", false, openLens)
-                    Chip("Dual shot", false, openDual)
+                    if (e.secondRearId != null) Chip("Dual shot", false, openDual)
                     Chip(if (e.tone == 0) "Look: Natural" else "Look: Punchy", e.tone == 1) { e.cycleTone() }
                                         Chip(if (timer == 0) "Timer off" else "Timer ${timer}s", timer > 0) {
                         timer = when (timer) { 0 -> 3; 3 -> 5; 5 -> 10; else -> 0 }

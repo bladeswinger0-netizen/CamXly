@@ -5,3 +5,4 @@
 4. Test HDR+ on bright scenes (window, sky, lamp) with the chip on and off. Check Ultra HDR in Google Photos. Run TESTING.md on the phone and send me the camxly_capture_log.csv plus any bad shots so I can tune Night+ limits and denoise. Blueprint phases still open: video pro checks. Ideas next, per-lens sharpening profile, video pipeline upgrades.
 
 Also compare Natural vs Rich vs Film on skin tones (TESTING.md scene 3) and tell me which one should be default.
+Video: record a 10 minute 4K clip and a 1080p/120 fps clip; check the file plays, and note thermal behaviour. Test with storage nearly full.

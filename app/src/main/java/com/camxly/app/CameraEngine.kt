@@ -23,6 +23,9 @@ import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.os.Environment
+import android.os.PowerManager
+import android.os.StatFs
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -276,33 +279,6 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
         bind()
         uiHandler.postDelayed({ takePhoto() }, 400)
     }
-    /** Captures both physical rear cameras through one logical Camera2 request. */
-    fun dualTogether() {
-        if (busy || front) {
-            toast("Use the back camera")
-            return
-        }
-
-        val dual = DualCapture(context)
-        if (dual.plan() == null) {
-            dual.destroy()
-            toast("This phone does not expose two rear cameras together")
-            return
-        }
-
-        busy = true
-        provider?.unbindAll()
-        camera = null
-
-        dual.start { message ->
-            dual.destroy()
-            busy = false
-            toast(message)
-            refreshLatest()
-            if (!closed) bind()
-        }
-    }
-
     fun cycleTone() { tone = (tone + 1) % 2; prefs.edit().putInt("tone", tone).apply(); bind() }
     fun toggleFullRes() { fullRes = !fullRes; prefs.edit().putBoolean("fullres", fullRes).apply(); bind() }
     fun updateAspect(v: Int) { aspect = v; prefs.edit().putInt("aspect", v).apply(); bind() }
@@ -685,13 +661,31 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
         if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         ) pending = pending.withAudioEnabled()
+        // Safety checks before a long recording (blueprint: only record when storage and thermal limits allow)
+        val thermal = currentThermal()
+        if (thermal >= PowerManager.THERMAL_STATUS_SEVERE) { toast("Phone is too hot to record. Let it cool first."); return }
+        if (freeBytes() < MIN_FREE_START) { toast("Not enough free storage to record (need about 300 MB)"); return }
+        if (thermal == PowerManager.THERMAL_STATUS_MODERATE && (quality == "4K" || fps >= 60)) {
+            toast("Phone is warm. 4K or high-fps recording may be stopped to protect it.")
+        }
         recording = true
         paused = false
         seconds = 0
+        var lastCheck = 0L
         active = pending.start(main) { event ->
             when (event) {
                 is VideoRecordEvent.Status -> {
                     seconds = event.recordingStats.recordedDurationNanos / 1_000_000_000L
+                    if (seconds - lastCheck >= 5) {
+                        lastCheck = seconds
+                        if (currentThermal() >= PowerManager.THERMAL_STATUS_SEVERE) {
+                            toast("Stopped: phone too hot. Your video is saved.")
+                            stopRecording()
+                        } else if (freeBytes() < MIN_FREE_STOP) {
+                            toast("Stopped: storage almost full. Your video is saved.")
+                            stopRecording()
+                        }
+                    }
                     val a = event.recordingStats.audioStats.audioAmplitude
                     audioLevel = a.toFloat().coerceIn(0f, 1f)
                 }
@@ -701,11 +695,32 @@ class CameraEngine(private val context: Context, private val owner: LifecycleOwn
                     paused = false
                     audioLevel = 0f
                     refreshLatest()
-                    toast(if (event.hasError()) "Recording ended (code ${event.error})" else "Video saved to DCIM/CamXly")
+                    toast(
+                        if (!event.hasError()) "Video saved to DCIM/CamXly"
+                        else when (event.error) {
+                            VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE -> "Storage full. Video saved up to that point."
+                            VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA -> "Recording too short, nothing saved"
+                            VideoRecordEvent.Finalize.ERROR_ENCODING_FAILED -> "Encoder failed. This size/fps/HDR mix may not be supported."
+                            VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE -> "Camera stopped (app in background?). Video saved up to that point."
+                            VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED, VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED -> "Limit reached. Video saved."
+                            else -> "Recording ended (code ${event.error})"
+                        }
+                    )
                 }
                 else -> {}
             }
         }
+    }
+
+    private fun currentThermal(): Int =
+        runCatching { (context.getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus }.getOrDefault(0)
+
+    private fun freeBytes(): Long =
+        runCatching { StatFs(Environment.getExternalStorageDirectory().path).availableBytes }.getOrDefault(Long.MAX_VALUE)
+
+    private companion object {
+        const val MIN_FREE_START = 300L * 1024 * 1024
+        const val MIN_FREE_STOP = 120L * 1024 * 1024
     }
 
     fun togglePause() {
